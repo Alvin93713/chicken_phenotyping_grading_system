@@ -82,12 +82,16 @@ def grade_details(chicken, enabled_features, pass_thresholds, standby_thresholds
 
 
 def grade_and_store_with_latest_config(chicken):
-    """Grade one chicken row with its breed's latest saved thresholds and store the result.
-    Returns (grade, light), or (None, None) when no thresholds have been saved for that breed yet."""
+    """Grade one chicken row with its breed + age's latest saved thresholds and store the result.
+    Returns (grade, light), or (None, None) when no thresholds have been saved for that group yet."""
     from database import get_chicken, get_latest_grading_config, update_grading_result
 
-    breed = chicken.get("breed") or (get_chicken(chicken["chicken_id"]) or {}).get("breed")
-    config = get_latest_grading_config(breed)
+    stored = None
+    if not chicken.get("breed") or "age_weeks" not in chicken:
+        stored = get_chicken(chicken["chicken_id"]) or {}
+    breed = chicken.get("breed") or stored.get("breed")
+    age = chicken["age_weeks"] if "age_weeks" in chicken else stored.get("age_weeks")
+    config = get_latest_grading_config(breed, age)
     if not config:
         return None, None
     selected_features, pass_thresholds, standby_thresholds = config

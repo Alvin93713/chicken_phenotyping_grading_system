@@ -53,7 +53,7 @@ def run_streamlit(root: Path) -> None:
     port = str(find_available_port(preferred_port))
     url = f"http://localhost:{port}"
     print("=" * 72, flush=True)
-    print("雞隻表型資料分級與亮燈篩選系統", flush=True)
+    print("紅羽土雞分級系統 (Chicken Grading System)", flush=True)
     print(f"正在啟動本機服務：{url}", flush=True)
     print("若瀏覽器未自動開啟，請複製上方網址到瀏覽器。", flush=True)
     print("關閉此視窗即可停止系統。", flush=True)

@@ -4,7 +4,7 @@ inference_utils.py.  Keys are the Chinese source strings (templates keep their {
 
 EN = {
     # ---- browser title / masthead / navigation ----
-    "雞隻表型資料分級與亮燈篩選系統": "Chicken Phenotype Grading & Light Sorting",
+    "紅羽土雞分級系統": "Chicken Grading System",
     "紅羽土雞表型分級系統": "Red-feather Native Chicken Phenotype Grading",
     "掃描識別 · 表型量測 · 分級亮燈 · 品質監控": "Scan ID · Measure · Grade & Light · Quality",
     "功能選擇": "Pages",
@@ -52,13 +52,38 @@ EN = {
     "已刪除品系：{breed}（含 {count} 筆雞隻資料）": "Deleted breed {breed} ({count} chickens)",
     "chicken ID {chicken_id} 屬於品系「{other}」，不是目前品系「{breed}」；請先切換目前品系":
         "chicken ID {chicken_id} belongs to breed \"{other}\", not the current breed \"{breed}\"; switch the current breed first",
-    "目前品系尚未設定分級門檻，請先在「分級門檻設定」執行一次分級。":
-        "The current breed has no grading thresholds yet; run grading once on Grading Thresholds first.",
+    "目前品系與週齡尚未設定分級門檻，請先在「分級門檻設定」執行一次分級。":
+        "The current breed and age have no grading thresholds yet; run grading once on Grading Thresholds first.",
     "檢視品系": "View breed",
     "全部品系": "All breeds",
     "平均": "Avg ",
     "門檻設定紀錄": "Threshold history",
-    "此品系尚無門檻紀錄": "No threshold records for this breed yet",
+    "此品系與週齡尚無門檻紀錄": "No threshold records for this breed and age yet",
+    # ---- ages (weeks) ----
+    "週齡": "Age (wk)",
+    "目前週齡": "Current age",
+    "＋ 新增週齡": "+ Add age",
+    "－ 刪除週齡": "− Delete age",
+    "未指定週齡": "Age not set",
+    "全部週齡": "All ages",
+    "檢視週齡": "View age",
+    "{n} 週": "{n} wk",
+    "新週齡（週）": "New age (weeks)",
+    "例如：20": "e.g. 20",
+    "新增週齡": "Add age",
+    "請輸入週齡": "Enter an age in weeks",
+    "週齡需為正整數：{age}": "Age must be a positive whole number of weeks: {age}",
+    "週齡已存在：{age}": "Age already exists: {age}",
+    "查無此週齡：{age}": "Age not found: {age}",
+    "尚無可刪除的週齡": "No ages to delete",
+    "要刪除的週齡": "Age to delete",
+    "確認刪除週齡": "Delete age",
+    "將一併刪除此週齡（所有品系）的 {count} 筆雞隻資料，無法復原":
+        "This also deletes this age's {count} chickens (all breeds); it cannot be undone",
+    "門檻紀錄會保留；之後新增相同週齡即可恢復": "Its threshold history is kept; re-adding the same age restores it",
+    "已刪除週齡：{age}（含 {count} 筆雞隻資料）": "Deleted age {age} ({count} chickens)",
+    "chicken ID {chicken_id} 屬於週齡「{other}」，不是目前週齡「{age}」；請先切換目前週齡":
+        "chicken ID {chicken_id} belongs to age \"{other}\", not the current age \"{age}\"; switch the current age first",
     "設定時間": "Saved at",
     "納入特徵": "Features",
     "分級筆數": "Graded",
@@ -174,10 +199,10 @@ EN = {
     "資料筆數": "Records",
     "建立 20 筆範例資料": "Create 20 sample records",
     "已新增 {count} 筆範例資料。": "Added {count} sample records.",
-    "匯入 CSV": "Import CSV",
-    "CSV 匯入完成：新增 {inserted} 筆，更新 {updated} 筆。":
+    "匯入 CSV / Excel": "Import CSV / Excel",
+    "匯入完成：新增 {inserted} 筆，更新 {updated} 筆。":
         "CSV imported: {inserted} added, {updated} updated.",
-    "匯出 CSV": "Export CSV",
+    "匯出 Excel": "Export Excel",
     "新增雞隻": "Add chicken",
     "體重 (g)": "Weight (g)",
     "雞冠面積 (cm²)": "Comb area (cm²)",

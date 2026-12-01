@@ -12,7 +12,7 @@ from typing import Dict, List, Optional
 from uuid import uuid4
 
 from arduino_control import commands_for_grade, light_for, list_serial_ports
-from database import add_chicken, get_chicken, get_current_breed, update_chicken
+from database import CURRENT_AGE, add_chicken, get_chicken, get_current_age, get_current_breed, update_chicken
 from grading import grade_and_store_with_latest_config
 from dual_camera import infer_pair
 from inference_utils import OUTPUTS_DIR
@@ -52,6 +52,7 @@ class InferenceJob:
     snapshot_paths: Optional[Dict[str, str]] = None
     snapshot_scales: Optional[Dict[str, float]] = None
     breed: Optional[str] = None  # the current breed when the photos were taken (a later switch does not move it)
+    age_weeks: Optional[int] = None  # the current age (weeks) when the photos were taken
 
 
 _jobs: Dict[str, InferenceJob] = {}
@@ -119,9 +120,11 @@ def ensure_worker_running() -> None:
         _worker_thread.start()
 
 
-def enqueue_snapshot_job(chicken_id, weight_g, paths, scales, confidence, hardware_enabled, arduino_port, breed=None):
+def enqueue_snapshot_job(chicken_id, weight_g, paths, scales, confidence, hardware_enabled, arduino_port, breed=None,
+                         age_weeks=CURRENT_AGE):
     job = InferenceJob(
         breed=breed or get_current_breed(),
+        age_weeks=get_current_age() if age_weeks is CURRENT_AGE else age_weeks,
         job_id=uuid4().hex[:12], chicken_id=chicken_id, weight_g=float(weight_g),
         confidence_threshold=float(confidence),
         hardware_enabled=hardware_enabled, arduino_port=arduino_port,
@@ -145,10 +148,11 @@ def _process_snapshot(job):
     )
     existing = get_chicken(job.chicken_id)
     write = update_chicken if existing else add_chicken
-    breed = (existing or {}).get("breed") or job.breed  # an existing chicken keeps its breed
+    breed = (existing or {}).get("breed") or job.breed  # an existing chicken keeps its breed and age
+    age = existing.get("age_weeks") if existing else job.age_weeks
     write(job.chicken_id, job.weight_g, measurements["comb_area_cm2"],
-          measurements["shank_width_cm"], measurements["shank_length_cm"], breed=breed)
-    row = {"chicken_id": job.chicken_id, "breed": breed, "weight_g": job.weight_g, **measurements}
+          measurements["shank_width_cm"], measurements["shank_length_cm"], breed=breed, age=age)
+    row = {"chicken_id": job.chicken_id, "breed": breed, "age_weeks": age, "weight_g": job.weight_g, **measurements}
     grade, light, hardware = _run_preliminary_grading_and_light(job, row)
     _update_job(job.job_id, status=STATUS_COMPLETED, progress_completed=2,
                 message="雙相機推論完成，結果已寫入資料庫", result_row=row,

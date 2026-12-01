@@ -1,8 +1,9 @@
-"""雞隻表型資料分級與亮燈篩選系統。"""
+"""紅羽土雞分級系統（Chicken Grading System）。"""
 
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 from html import escape as html_escape
 import json
@@ -13,8 +14,16 @@ import pandas as pd
 import streamlit as st
 
 from database import (
+    ANY_AGE,
+    add_age,
     add_breed,
     add_chicken,
+    age_chicken_count,
+    age_label,
+    delete_age,
+    get_current_age,
+    list_ages,
+    set_current_age,
     breed_chicken_count,
     breed_mismatch_message,
     breed_stats,
@@ -25,7 +34,8 @@ from database import (
     list_breeds,
     save_breed_thresholds,
     set_current_breed,
-    export_csv_bytes,
+    export_excel_bytes,
+    export_filename,
     get_all_chickens,
     get_all_chickens_df,
     get_chicken,
@@ -83,7 +93,7 @@ def app_icon_html() -> str:
 
 
 st.set_page_config(
-    page_title=t("雞隻表型資料分級與亮燈篩選系統"),
+    page_title=t("紅羽土雞分級系統"),
     page_icon=str(APP_ICON_PATH),  # chicken icon (assets/chicken_icon.png)
     layout="wide",
     initial_sidebar_state="expanded",  # the sidebar is the navigation: always open
@@ -1248,7 +1258,7 @@ def page_heading(title: str, description: str = "") -> None:
 
 DISPLAY_VALUE_COLUMNS = ("grade_result", "分級結果", "狀態", "初步分級")
 DATA_TABLE_COLUMNS = {  # database field → column title (Chinese source; English via the locale)
-    "chicken_id": "chicken ID", "breed": "品系", "weight_g": "體重 (g)", "comb_area_cm2": "雞冠面積 (cm²)",
+    "chicken_id": "chicken ID", "breed": "品系", "age_weeks": "週齡", "weight_g": "體重 (g)", "comb_area_cm2": "雞冠面積 (cm²)",
     "shank_width_cm": "腳脛寬度 (cm)", "shank_length_cm": "腳脛長度 (cm)", "selected_features": "納入特徵",
     "created_at": "建立時間", "updated_at": "更新時間", "graded_at": "分級時間", "final_scanned_at": "最終掃描時間",
 }
@@ -1412,13 +1422,14 @@ FEATURE_UNITS = {"weight_g": "g", "comb_area_cm2": "cm²", "shank_width_cm": "cm
 def feature_selector() -> dict[str, bool]:
     """Checkboxes: which features take part in grading. Starts from the saved thresholds (a feature is
     ticked when it was in use), or all ticked when nothing has been saved yet."""
-    breed = get_current_breed()
-    if st.session_state.get("grading_form_breed") != breed:  # breed switched: reload that breed's saved values
+    breed, age = get_current_breed(), get_current_age()
+    group = f"{breed}|{age}"
+    if st.session_state.get("grading_form_breed") != group:  # breed/age switched: reload that group's saved values
         for feature in FEATURE_COLUMNS:
             for key in (f"{feature}_pass_threshold", f"{feature}_standby_threshold", f"use_feature_{feature}"):
                 st.session_state.pop(key, None)
-        st.session_state.grading_form_breed = breed
-    config = get_latest_grading_config(breed)
+        st.session_state.grading_form_breed = group
+    config = get_latest_grading_config(breed, age)
     in_use = set(active_features(*config)) if config else set(FEATURE_COLUMNS)
     if config:  # threshold inputs start from the saved values (not 0)
         _, saved_pass, saved_standby = config
@@ -1436,10 +1447,11 @@ def feature_selector() -> dict[str, bool]:
 
 
 def render_current_thresholds() -> None:
-    breed = get_current_breed()
-    st.markdown(f'<div class="breed-context">{t("目前品系")}：<b>{html_escape(breed)}</b></div>',
+    breed, age = get_current_breed(), get_current_age()
+    st.markdown(f'<div class="breed-context">{t("目前品系")}：<b>{html_escape(breed)}</b>　｜　'
+                f'{t("目前週齡")}：<b>{html_escape(age_label(age))}</b></div>',
                 unsafe_allow_html=True)
-    config = get_latest_grading_config(breed)
+    config = get_latest_grading_config(breed, age)
     if not config:
         st.info(t("尚未設定分級門檻"))
         return
@@ -1732,13 +1744,32 @@ def phenotype_entry_page() -> None:
     phenotype_page(globals())
 
 ALL_BREEDS = "全部品系"
+ALL_AGES = "全部週齡"
+NO_AGE = "未指定週齡"  # selectbox value for "age not set" (None in the database)
+
+
+def age_option_label(option) -> str:
+    """Display text of an age selectbox option (an int, NO_AGE, ALL_AGES or an add/delete action)."""
+    return age_label(option) if isinstance(option, int) else t(option)
+
+
+def age_format(options):
+    """format_func for an age selectbox: labels resolved now (a dict lookup), so the formatter does not depend
+    on the language state when it is called later (same as the navigation labels)."""
+    return {option: age_option_label(option) for option in options}.__getitem__
+
+
+def age_from_option(option):
+    return None if option == NO_AGE else option
+
+
 STAT_TONES = {"weight_g": "weight", "comb_area_cm2": "comb", "shank_width_cm": "shank", "shank_length_cm": "shank"}
 
 
-def threshold_history_table(breed: str) -> None:
-    history = breed_threshold_history(breed)
+def threshold_history_table(breed: str, age: int | None) -> None:
+    history = breed_threshold_history(breed, age=age)
     if not history:
-        st.info(t("此品系尚無門檻紀錄"))
+        st.info(t("此品系與週齡尚無門檻紀錄"))
         return
     rows = []
     for record in history:
@@ -1756,16 +1787,16 @@ def threshold_history_table(breed: str) -> None:
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
 
-def breed_stats_cards(view_breed: str | None) -> None:
-    """Measured statistics of the viewed breed, as rolling-number cards (same motion as the result cards)."""
-    stats = breed_stats(view_breed)
+def breed_stats_cards(view_breed: str | None, view_age=ANY_AGE) -> None:
+    """Measured statistics of the viewed breed + age, as rolling-number cards (same motion as the result cards)."""
+    stats = breed_stats(view_breed, view_age)
     metrics = []
     for column, tone in STAT_TONES.items():
         mean = stats["features"][column]["mean"]
         label = f"{t('平均')}{t(FEATURE_COLUMNS[column])} ({FEATURE_UNITS[column]})"
         metrics.append((label, f"{mean:.2f}" if mean is not None else "-", tone))
     # The breed in the class makes the HTML differ per breed, so the digits roll again on every switch.
-    breed_class = "breed-" + hashlib.md5(str(view_breed).encode("utf-8")).hexdigest()[:8]
+    breed_class = "breed-" + hashlib.md5(f"{view_breed}|{view_age}".encode("utf-8")).hexdigest()[:8]
     if ui_style.is_motion():
         st.markdown(ui_style.metric_cards_html(metrics, extra_class=f"breed-stats {breed_class}"),
                     unsafe_allow_html=True)
@@ -1789,19 +1820,29 @@ def breed_stats_cards(view_breed: str | None) -> None:
 def data_management_page() -> None:
     page_heading("雞隻資料管理", "集中檢視所有表型資料；新增、修改與刪除操作收納於下方。")
 
-    # View-only breed filter for this page (does not change the current breed used for grading/new chickens).
+    # View-only breed + age filters for this page (they do not change the current breed / age used for
+    # grading and new chickens).
     breeds = list_breeds()
     current_breed = get_current_breed()
+    ages = list_ages()
+    current_age = get_current_age()
+    age_values = [NO_AGE] + ages  # what a chicken can be recorded under
     view_options = breeds + [ALL_BREEDS]
     if st.session_state.get("data_view_breed") not in view_options:
         st.session_state.data_view_breed = current_breed
-    view_col, _ = st.columns([1, 3])
+    view_age_options = [ALL_AGES] + age_values
+    if st.session_state.get("data_view_age") not in view_age_options:
+        st.session_state.data_view_age = NO_AGE if current_age is None else current_age
+    view_col, view_age_col, _ = st.columns([1, 1, 2])
     view_choice = view_col.selectbox(t("檢視品系"), view_options, key="data_view_breed",
                                      format_func=lambda name: t(name) if name == ALL_BREEDS else name)
+    view_age_choice = view_age_col.selectbox(t("檢視週齡"), view_age_options, key="data_view_age",
+                                             format_func=age_format(view_age_options))
     view_breed = None if view_choice == ALL_BREEDS else view_choice
-    breed_stats_cards(view_breed)
+    view_age = ANY_AGE if view_age_choice == ALL_AGES else age_from_option(view_age_choice)
+    breed_stats_cards(view_breed, view_age)
 
-    chickens = get_all_chickens(view_breed)
+    chickens = get_all_chickens(view_breed, view_age)
     toolbar = st.container(key="data_toolbar")
     if ui_style.SHOW_DEMO_TOOLS:
         total_col, sample_col, import_col, export_col = toolbar.columns([0.8, 1, 1.25, 1], vertical_alignment="center")
@@ -1817,23 +1858,24 @@ def data_management_page() -> None:
         # The uploader keeps returning the same file on every rerun, so give it a versioned key and bump the
         # version after a successful import — otherwise import → rerun → import … loops forever.
         uploader_version = int(st.session_state.get("csv_uploader_version", 0))
-        csv_file = st.file_uploader(t("匯入 CSV"), type=["csv"], label_visibility="collapsed",
+        csv_file = st.file_uploader(t("匯入 CSV / Excel"), type=["csv", "xlsx"], label_visibility="collapsed",
                                     key=f"csv_uploader_{uploader_version}")
         if csv_file is not None:
             try:
                 inserted, updated = import_csv(csv_file)
                 st.session_state.csv_uploader_version = uploader_version + 1
-                st.session_state.data_page_flash = t("CSV 匯入完成：新增 {inserted} 筆，更新 {updated} 筆。",
+                st.session_state.data_page_flash = t("匯入完成：新增 {inserted} 筆，更新 {updated} 筆。",
                                                      inserted=inserted, updated=updated)
                 st.rerun()
             except Exception as exc:
                 st.error(str(exc))
     with export_col:
         st.download_button(
-            t("匯出 CSV"),
-            export_csv_bytes,  # built only when the button is clicked
-            file_name="chicken_data.csv",
-            mime="text/csv",
+            t("匯出 Excel"),
+            # Exports what the 檢視品系 / 檢視週齡 filters show; built only when the button is clicked.
+            functools.partial(export_excel_bytes, view_breed, view_age),
+            file_name=export_filename(view_breed, view_age),
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             width="stretch",
         )
     flash = st.session_state.pop("data_page_flash", None)
@@ -1844,8 +1886,10 @@ def data_management_page() -> None:
 
     with st.expander(t("新增雞隻"), expanded=False):
         with st.form("add_chicken_form", clear_on_submit=True):
-            breed_col, col1, col2, col3, col4, col5 = st.columns(6)
+            breed_col, age_col, col1, col2, col3, col4, col5 = st.columns(7)
             new_breed = breed_col.selectbox(t("品系"), breeds, index=breeds.index(current_breed))
+            new_age = age_col.selectbox(t("週齡"), age_values, format_func=age_format(age_values),
+                                        index=age_values.index(NO_AGE if current_age is None else current_age))
             chicken_id = col1.text_input(t("chicken ID"), placeholder="C001")
             weight_g = col2.number_input(t("體重 (g)"), min_value=0.0, step=10.0)
             comb_area_cm2 = col3.number_input(t("雞冠面積 (cm²)"), min_value=0.0, value=0.0, step=0.5)
@@ -1854,7 +1898,8 @@ def data_management_page() -> None:
             submitted = st.form_submit_button(t("新增資料"), width="stretch")
             if submitted:
                 try:
-                    add_chicken(chicken_id, weight_g, comb_area_cm2, shank_width_cm, shank_length_cm, breed=new_breed)
+                    add_chicken(chicken_id, weight_g, comb_area_cm2, shank_width_cm, shank_length_cm, breed=new_breed,
+                                age=age_from_option(new_age))
                     st.success(t("已新增雞隻：{chicken_id}", chicken_id=chicken_id))
                     st.rerun()
                 except Exception as exc:
@@ -1867,10 +1912,14 @@ def data_management_page() -> None:
             selected = get_chicken(selected_id)
             if selected:
                 with st.form("edit_chicken_form"):
-                    breed_col, col1, col2, col3, col4 = st.columns(5)
+                    breed_col, age_col, col1, col2, col3, col4 = st.columns(6)
                     own_breed = selected.get("breed") or current_breed
                     edit_breed = breed_col.selectbox(t("品系"), breeds,
                                                      index=breeds.index(own_breed) if own_breed in breeds else 0)
+                    own_age = selected.get("age_weeks")
+                    own_age = NO_AGE if own_age is None else own_age
+                    edit_age = age_col.selectbox(t("週齡"), age_values, format_func=age_format(age_values),
+                                                 index=age_values.index(own_age) if own_age in age_values else 0)
                     edit_weight = col1.number_input(t("體重 (g)"), value=number_input_value(selected["weight_g"]), step=10.0)
                     edit_comb = col2.number_input(t("雞冠面積 (cm²)"), value=number_input_value(selected["comb_area_cm2"]), step=0.5)
                     edit_shank = col3.number_input(
@@ -1888,7 +1937,7 @@ def data_management_page() -> None:
                     remove = delete_col.form_submit_button(t("刪除此雞隻"), width="stretch")
                     if save:
                         update_chicken(selected_id, edit_weight, edit_comb, edit_shank, edit_shank_length,
-                                       breed=edit_breed)
+                                       breed=edit_breed, age=age_from_option(edit_age))
                         st.success(t("已更新雞隻：{chicken_id}", chicken_id=selected_id))
                         st.rerun()
                     if remove:
@@ -1952,11 +2001,11 @@ def grading_page() -> None:
                                        feature=t(FEATURE_COLUMNS[feature])))
             validate_grading_config(selected_features, pass_thresholds, standby_thresholds)
             enabled_features = active_features(selected_features, pass_thresholds, standby_thresholds)
-            # Config validated once above; grade every chicken of the current breed, then write all results
-            # in one transaction and append the thresholds to the breed's history.
-            breed = get_current_breed()
+            # Config validated once above; grade every chicken of the current breed + age, then write all
+            # results in one transaction and append the thresholds to that group's history.
+            breed, age = get_current_breed(), get_current_age()
             rows = []
-            for chicken in get_all_chickens(breed):
+            for chicken in get_all_chickens(breed, age):
                 grade_result, light_result, below_pass_features, below_standby_features = grade_details(
                     chicken, enabled_features, pass_thresholds, standby_thresholds
                 )
@@ -1973,7 +2022,8 @@ def grading_page() -> None:
                 [(row["chicken ID"], row["grade_result"], row["light_result"]) for row in rows],
                 selected_features, pass_thresholds, standby_thresholds,
             )
-            save_breed_thresholds(breed, selected_features, pass_thresholds, standby_thresholds, graded_count=len(rows))
+            save_breed_thresholds(breed, selected_features, pass_thresholds, standby_thresholds, graded_count=len(rows),
+                                  age=age)
             st.success(t("分級完成，已更新資料庫。"))
             summary = summarize_results(rows)
             metric_cols = st.container(key="grading_summary").columns(7)
@@ -2002,9 +2052,9 @@ def grading_page() -> None:
             st.error(str(exc))
 
     with st.expander(t("查看目前雞隻資料"), expanded=False):
-        show_data_table(height=320, rows=get_all_chickens(get_current_breed()))
+        show_data_table(height=320, rows=get_all_chickens(get_current_breed(), get_current_age()))
     with st.expander(t("門檻設定紀錄"), expanded=False):
-        threshold_history_table(get_current_breed())
+        threshold_history_table(get_current_breed(), get_current_age())
     with thresholds_slot:
         render_current_thresholds()
 
@@ -2039,7 +2089,7 @@ def execute_final_light_decision(query_id: str) -> bool:
     try:
         grade_result, _ = grade_and_store_with_latest_config(chicken)
         if grade_result is None:
-            st.warning(t("目前品系尚未設定分級門檻，請先在「分級門檻設定」執行一次分級。"))
+            st.warning(t("目前品系與週齡尚未設定分級門檻，請先在「分級門檻設定」執行一次分級。"))
             return False
     except Exception as exc:
         st.error(t("最終篩選失敗：{error}", error=exc))
@@ -2072,14 +2122,15 @@ def final_scan_page() -> None:
     if not query_id:
         st.session_state.final_scan_last_processed_token = ""
         last_id = st.session_state.get("final_scan_last_completed_id")
-        if last_id and not breed_mismatch_message(last_id):  # not after switching to another breed
+        if last_id and not breed_mismatch_message(last_id):  # not after switching to another breed / age
             chicken = get_chicken(last_id)
             if chicken:
                 render_light(chicken.get("grade_result"))
         return
 
-    scanned_breed = (get_chicken(query_id) or {}).get("breed")
-    final_scan_token = f"{query_id}|{get_current_breed()}|{repr(get_latest_grading_config(scanned_breed))}"
+    scanned = get_chicken(query_id) or {}
+    scanned_config = get_latest_grading_config(scanned.get("breed"), scanned.get("age_weeks"))
+    final_scan_token = f"{query_id}|{get_current_breed()}|{get_current_age()}|{repr(scanned_config)}"
     if st.session_state.get("final_scan_last_processed_token") != final_scan_token:
         if execute_final_light_decision(query_id):
             mark_final_scanned(query_id)
@@ -2174,16 +2225,82 @@ def _on_breed_add() -> None:
     st.session_state.pop("breed_add_error", None)
 
 
+ADD_AGE_OPTION = "＋ 新增週齡"
+DELETE_AGE_OPTION = "－ 刪除週齡"
+AGE_ACTIONS = (ADD_AGE_OPTION, DELETE_AGE_OPTION)
+
+
+def _on_age_change() -> None:
+    choice = st.session_state.get("current_age_select")
+    if choice is not None and choice not in AGE_ACTIONS:
+        set_current_age(age_from_option(choice))
+
+
+def _on_age_add() -> None:
+    try:
+        weeks = add_age(st.session_state.get("new_age_weeks"))
+    except ValueError as exc:
+        st.session_state.breed_add_error = str(exc)
+        return
+    set_current_age(weeks)
+    st.session_state.current_age_select = weeks
+    st.session_state.pop("breed_add_error", None)
+
+
+def _on_age_delete() -> None:
+    weeks = st.session_state.get("delete_age_weeks")
+    try:
+        deleted = delete_age(weeks)
+    except ValueError as exc:
+        st.session_state.breed_add_error = str(exc)
+        return
+    current = get_current_age()
+    st.session_state.current_age_select = NO_AGE if current is None else current
+    st.session_state.pop(f"delete_age_confirm_{weeks}", None)
+    st.session_state.breed_flash = t("已刪除週齡：{age}（含 {count} 筆雞隻資料）", age=age_label(weeks), count=deleted)
+
+
+def age_actions(choice) -> None:
+    """Add / delete forms under the breed + age row (full sidebar width)."""
+    if choice == ADD_AGE_OPTION:
+        with st.form("add_age_form", border=False):  # Enter or the button submits the typed age
+            st.number_input(t("新週齡（週）"), min_value=1, max_value=200, step=1, value=None, key="new_age_weeks",
+                            placeholder=t("例如：20"))
+            st.form_submit_button(t("新增週齡"), on_click=_on_age_add, width="stretch")
+    elif choice == DELETE_AGE_OPTION:
+        ages = list_ages()
+        if not ages:
+            st.caption(t("尚無可刪除的週齡"))
+            return
+        target = st.selectbox(t("要刪除的週齡"), ages, key="delete_age_weeks", format_func=age_format(ages))
+        count = age_chicken_count(target)
+        if count:
+            st.warning(t("將一併刪除此週齡（所有品系）的 {count} 筆雞隻資料，無法復原", count=count))
+        st.caption(t("門檻紀錄會保留；之後新增相同週齡即可恢復"))
+        confirmed = st.checkbox(t("我確定要刪除「{breed}」", breed=age_label(target)), key=f"delete_age_confirm_{target}")
+        st.button(t("確認刪除週齡"), key="delete_age_button", on_click=_on_age_delete, width="stretch",
+                  disabled=not confirmed)
+
+
 def breed_selector() -> None:
-    """Sidebar: the current breed (new chickens are recorded under it and graded with its thresholds)."""
+    """Sidebar: the current breed and age side by side (new chickens are recorded under them and graded with
+    that group's thresholds)."""
     breeds = list_breeds()
     current = get_current_breed()
     options = breeds + list(BREED_ACTIONS)
     if st.session_state.get("current_breed_select") not in options:
         st.session_state.current_breed_select = current
+    current_age = get_current_age()
+    age_options = [NO_AGE] + list_ages() + list(AGE_ACTIONS)
+    if st.session_state.get("current_age_select") not in age_options:
+        st.session_state.current_age_select = NO_AGE if current_age is None else current_age
     with st.container(key="sidebar_breed"):
-        choice = st.selectbox(t("目前品系"), options, key="current_breed_select", on_change=_on_breed_change,
-                              format_func=lambda name: t(name) if name in BREED_ACTIONS else name)
+        breed_col, age_col = st.columns(2, gap="small")
+        choice = breed_col.selectbox(t("目前品系"), options, key="current_breed_select", on_change=_on_breed_change,
+                                     format_func=lambda name: t(name) if name in BREED_ACTIONS else name)
+        age_choice = age_col.selectbox(t("目前週齡"), age_options, key="current_age_select",
+                                       on_change=_on_age_change, format_func=age_format(age_options))
+        age_actions(age_choice)
         if choice == ADD_BREED_OPTION:
             with st.form("add_breed_form", border=False):  # Enter or the button submits the typed name
                 st.text_input(t("新品系名稱"), key="new_breed_name", placeholder=t("例如：黑羽土雞"))

@@ -27,9 +27,23 @@ BUNDLED_DB_PATH = BUNDLED_DATA_DIR / "chicken_phenotype.db"
 
 DEFAULT_BREED = "紅羽土雞"  # existing rows (from before breeds existed) belong to this breed
 
+
+class _AgeMarker:
+    def __init__(self, name):
+        self.name = name
+
+    def __repr__(self):
+        return self.name
+
+
+ANY_AGE = _AgeMarker("ANY_AGE")  # age filter: every age (None means "age not set")
+CURRENT_AGE = _AgeMarker("CURRENT_AGE")  # default argument: the current age setting
+KEEP_AGE = _AgeMarker("KEEP_AGE")  # update_chicken default: keep the chicken's age
+
 DISPLAY_COLUMNS = [
     "chicken_id",
     "breed",
+    "age_weeks",
     "weight_g",
     "comb_area_cm2",
     "shank_width_cm",
@@ -259,6 +273,7 @@ def _init_db_schema():
             conn.execute("ALTER TABLE chickens ADD COLUMN final_scanned_at TEXT")
         migrate_nullable_measurements(conn)
         _init_breed_schema(conn)
+        _init_age_schema(conn)
 
 
 THRESHOLD_COLUMNS = (
@@ -304,6 +319,108 @@ def _init_breed_schema(conn):
             )
 
 
+def _init_age_schema(conn):
+    """Ages (weeks). Additive only: no preset age; existing chickens and thresholds keep age NULL (= not set)."""
+    if "age_weeks" not in table_columns(conn, "chickens"):
+        conn.execute("ALTER TABLE chickens ADD COLUMN age_weeks INTEGER")
+    if "age_weeks" not in table_columns(conn, "breed_thresholds"):
+        conn.execute("ALTER TABLE breed_thresholds ADD COLUMN age_weeks INTEGER")
+    conn.execute("CREATE TABLE IF NOT EXISTS ages (weeks INTEGER PRIMARY KEY, created_at TEXT NOT NULL)")
+    conn.execute("INSERT OR IGNORE INTO ages (weeks, created_at) SELECT DISTINCT age_weeks, ? FROM chickens "
+                 "WHERE age_weeks IS NOT NULL", (now_text(),))
+
+
+# ---------------------------------------------------------------- ages
+def normalize_age(value):
+    """Weeks as a positive int, or None (blank = not set)."""
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(t("週齡需為正整數：{age}", age=value)) from exc
+    if number <= 0 or number != int(number):
+        raise ValueError(t("週齡需為正整數：{age}", age=value))
+    return int(number)
+
+
+def age_label(age):
+    """Display text of an age (None = not set)."""
+    return t("未指定週齡") if age is None else t("{n} 週", n=age)
+
+
+def list_ages():
+    init_db()
+    with get_connection() as conn:
+        return [row["weeks"] for row in conn.execute("SELECT weeks FROM ages ORDER BY weeks")]
+
+
+def add_age(weeks):
+    weeks = normalize_age(weeks)
+    if weeks is None:
+        raise ValueError(t("請輸入週齡"))
+    init_db()
+    with get_connection() as conn:
+        try:
+            conn.execute("INSERT INTO ages (weeks, created_at) VALUES (?, ?)", (weeks, now_text()))
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(t("週齡已存在：{age}", age=age_label(weeks))) from exc
+    return weeks
+
+
+def get_current_age():
+    """The age new chickens are recorded under and graded with (None = not set)."""
+    init_db()
+    with get_connection() as conn:
+        row = conn.execute("SELECT value FROM app_settings WHERE key = 'current_age'").fetchone()
+        if row and row["value"] not in (None, ""):
+            weeks = int(row["value"])
+            if conn.execute("SELECT 1 FROM ages WHERE weeks = ?", (weeks,)).fetchone():
+                return weeks
+    return None
+
+
+def set_current_age(weeks):
+    weeks = normalize_age(weeks)
+    if weeks is not None and weeks not in list_ages():
+        raise ValueError(t("查無此週齡：{age}", age=age_label(weeks)))
+    init_db()
+    with get_connection() as conn:
+        if weeks is None:
+            conn.execute("DELETE FROM app_settings WHERE key = 'current_age'")
+        else:
+            conn.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('current_age', ?)", (str(weeks),))
+
+
+def age_chicken_count(weeks):
+    init_db()
+    with get_connection() as conn:
+        return conn.execute("SELECT COUNT(*) FROM chickens WHERE age_weeks = ?", (weeks,)).fetchone()[0]
+
+
+def delete_age(weeks):
+    """Delete an age together with its chickens of every breed (the UI asks for confirmation first); returns the
+    number of chickens deleted. Its threshold history is kept (re-adding the same age brings it back)."""
+    weeks = normalize_age(weeks)
+    if weeks is None or weeks not in list_ages():
+        raise ValueError(t("查無此週齡：{age}", age=age_label(weeks)))
+    was_current = get_current_age() == weeks
+    with get_connection() as conn:
+        deleted = conn.execute("DELETE FROM chickens WHERE age_weeks = ?", (weeks,)).rowcount
+        conn.execute("DELETE FROM ages WHERE weeks = ?", (weeks,))
+        if was_current:
+            conn.execute("DELETE FROM app_settings WHERE key = 'current_age'")
+    return deleted
+
+
+def _resolve_age(age):
+    return get_current_age() if age is CURRENT_AGE else age
+
+
 # ---------------------------------------------------------------- breeds
 def list_breeds():
     init_db()
@@ -335,14 +452,19 @@ def get_current_breed():
     return first["name"] if first else DEFAULT_BREED
 
 
-def breed_mismatch_message(chicken_id, breed=None):
-    """A message when the chicken is recorded under another breed than `breed` (default: the current breed),
-    else "" (also for a new chicken ID). Pages that work on the current breed refuse such chickens."""
+def breed_mismatch_message(chicken_id, breed=None, age=CURRENT_AGE):
+    """A message when the chicken is recorded under another breed / age than `breed` / `age` (default: the
+    current ones), else "" (also for a new chicken ID). Pages that work on the current breed + age refuse
+    such chickens."""
     breed = breed or get_current_breed()
+    age = _resolve_age(age)
     chicken = get_chicken(chicken_id)
     if chicken and chicken.get("breed") and chicken["breed"] != breed:
         return t("chicken ID {chicken_id} 屬於品系「{other}」，不是目前品系「{breed}」；請先切換目前品系",
                  chicken_id=chicken["chicken_id"], other=chicken["breed"], breed=breed)
+    if chicken and chicken.get("age_weeks") != age:
+        return t("chicken ID {chicken_id} 屬於週齡「{other}」，不是目前週齡「{age}」；請先切換目前週齡",
+                 chicken_id=chicken["chicken_id"], other=age_label(chicken.get("age_weeks")), age=age_label(age))
     return ""
 
 
@@ -377,9 +499,11 @@ def set_current_breed(name):
         conn.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('current_breed', ?)", (name,))
 
 
-def save_breed_thresholds(breed, selected_features, pass_thresholds, standby_thresholds, graded_count=None):
-    """Append one record to the breed's threshold history (never overwritten)."""
+def save_breed_thresholds(breed, selected_features, pass_thresholds, standby_thresholds, graded_count=None,
+                          age=CURRENT_AGE):
+    """Append one record to the breed + age threshold history (never overwritten)."""
     init_db()
+    age = _resolve_age(age)
     values = (
         pass_thresholds.get("weight_g"), pass_thresholds.get("comb_area_cm2"),
         pass_thresholds.get("shank_width_cm"), pass_thresholds.get("shank_length_cm"),
@@ -388,19 +512,21 @@ def save_breed_thresholds(breed, selected_features, pass_thresholds, standby_thr
     )
     with get_connection() as conn:
         conn.execute(
-            f"""INSERT INTO breed_thresholds (breed, selected_features, {", ".join(THRESHOLD_COLUMNS)}, graded_count, saved_at)
-                VALUES (?, ?, {", ".join("?" for _ in THRESHOLD_COLUMNS)}, ?, ?)""",
-            (breed, ",".join(selected_features), *values, graded_count, now_text()),
+            f"""INSERT INTO breed_thresholds (breed, age_weeks, selected_features, {", ".join(THRESHOLD_COLUMNS)},
+                    graded_count, saved_at)
+                VALUES (?, ?, ?, {", ".join("?" for _ in THRESHOLD_COLUMNS)}, ?, ?)""",
+            (breed, age, ",".join(selected_features), *values, graded_count, now_text()),
         )
 
 
-def breed_threshold_history(breed, limit=50):
+def breed_threshold_history(breed, limit=50, age=CURRENT_AGE):
     init_db()
+    age = _resolve_age(age)
     with get_connection() as conn:
         rows = conn.execute(
             f"""SELECT saved_at, selected_features, {", ".join(THRESHOLD_COLUMNS)}, graded_count
-                FROM breed_thresholds WHERE breed = ? ORDER BY id DESC LIMIT ?""",
-            (breed, limit),
+                FROM breed_thresholds WHERE breed = ? AND age_weeks IS ? ORDER BY id DESC LIMIT ?""",
+            (breed, age, limit),
         ).fetchall()
     return [dict(row) for row in rows]
 
@@ -408,10 +534,10 @@ def breed_threshold_history(breed, limit=50):
 MEASURE_COLUMNS = ("weight_g", "comb_area_cm2", "shank_width_cm", "shank_length_cm")
 
 
-def breed_stats(breed=None):
-    """Measured statistics of one breed (None = every breed): count, graded counts and, per feature,
-    the number of measured values, mean, standard deviation, min and max."""
-    rows = get_all_chickens(breed)
+def breed_stats(breed=None, age=ANY_AGE):
+    """Measured statistics of one breed (None = every breed) and age (ANY_AGE = every age): count, graded
+    counts and, per feature, the number of measured values, mean, standard deviation, min and max."""
+    rows = get_all_chickens(breed, age)
     stats = {"count": len(rows), "grades": {}, "features": {}}
     for row in rows:
         if row.get("grade_result"):
@@ -439,12 +565,18 @@ def validate_chicken_values(chicken_id, weight_g, comb_area_cm2, shank_width_cm,
     return (chicken_id, *normalize_chicken_values(weight_g, comb_area_cm2, shank_width_cm, shank_length_cm))
 
 
-def _insert_chicken(conn, has_legacy_width, values, breed):
+def _register_age(conn, age):
+    if age is not None:
+        conn.execute("INSERT OR IGNORE INTO ages (weeks, created_at) VALUES (?, ?)", (age, now_text()))
+
+
+def _insert_chicken(conn, has_legacy_width, values, breed, age=None):
     chicken_id, weight_g, comb_area_cm2, shank_width_cm, shank_length_cm = values
     timestamp = now_text()
     columns = ["chicken_id", "weight_g", "comb_area_cm2", "shank_width_cm", "shank_length_cm", "created_at", "updated_at",
-               "breed"]
-    row = [chicken_id, weight_g, comb_area_cm2, shank_width_cm, shank_length_cm, timestamp, timestamp, breed]
+               "breed", "age_weeks"]
+    row = [chicken_id, weight_g, comb_area_cm2, shank_width_cm, shank_length_cm, timestamp, timestamp, breed, age]
+    _register_age(conn, age)
     if has_legacy_width:
         columns.insert(3, LEGACY_WIDTH_COLUMN)
         row.insert(3, shank_width_cm)
@@ -457,14 +589,18 @@ def _insert_chicken(conn, has_legacy_width, values, breed):
         raise ValueError(t("chicken_id 已存在：{chicken_id}", chicken_id=chicken_id)) from exc
 
 
-def _update_chicken(conn, has_legacy_width, values, breed=None):
-    """breed None keeps the chicken's breed."""
+def _update_chicken(conn, has_legacy_width, values, breed=None, age=KEEP_AGE):
+    """breed None keeps the chicken's breed; age KEEP_AGE keeps its age (None clears it)."""
     chicken_id, weight_g, comb_area_cm2, shank_width_cm, shank_length_cm = values
     assignments = ["weight_g = ?", "comb_area_cm2 = ?", "shank_width_cm = ?", "shank_length_cm = ?", "updated_at = ?"]
     row = [weight_g, comb_area_cm2, shank_width_cm, shank_length_cm, now_text()]
     if breed:
         assignments.append("breed = ?")
         row.append(breed)
+    if age is not KEEP_AGE:
+        assignments.append("age_weeks = ?")
+        row.append(age)
+        _register_age(conn, age)
     if has_legacy_width:
         assignments.insert(2, f"{LEGACY_WIDTH_COLUMN} = ?")
         row.insert(2, shank_width_cm)
@@ -473,20 +609,25 @@ def _update_chicken(conn, has_legacy_width, values, breed=None):
         raise ValueError(t("查無此雞隻：{chicken_id}", chicken_id=chicken_id))
 
 
-def add_chicken(chicken_id, weight_g, comb_area_cm2, shank_width_cm, shank_length_cm=None, breed=None):
-    """新增雞隻資料（未指定品系時記為目前品系）。"""
+def add_chicken(chicken_id, weight_g, comb_area_cm2, shank_width_cm, shank_length_cm=None, breed=None,
+                age=CURRENT_AGE):
+    """新增雞隻資料（未指定品系 / 週齡時記為目前品系 / 週齡）。"""
     values = validate_chicken_values(chicken_id, weight_g, comb_area_cm2, shank_width_cm, shank_length_cm)
     breed = str(breed or "").strip() or get_current_breed()
+    age = normalize_age(_resolve_age(age))
     with get_connection() as conn:
-        _insert_chicken(conn, LEGACY_WIDTH_COLUMN in table_columns(conn, "chickens"), values, breed)
+        _insert_chicken(conn, LEGACY_WIDTH_COLUMN in table_columns(conn, "chickens"), values, breed, age)
 
 
-def update_chicken(chicken_id, weight_g, comb_area_cm2, shank_width_cm, shank_length_cm=None, breed=None):
-    """更新雞隻表型資料，並保留既有分級結果（breed 為 None 時保留原品系）。"""
+def update_chicken(chicken_id, weight_g, comb_area_cm2, shank_width_cm, shank_length_cm=None, breed=None,
+                   age=KEEP_AGE):
+    """更新雞隻表型資料，並保留既有分級結果（breed 為 None 時保留原品系；age 未傳入時保留原週齡）。"""
     values = validate_chicken_values(chicken_id, weight_g, comb_area_cm2, shank_width_cm, shank_length_cm)
+    if age is not KEEP_AGE:
+        age = normalize_age(_resolve_age(age))
     with get_connection() as conn:
         _update_chicken(conn, LEGACY_WIDTH_COLUMN in table_columns(conn, "chickens"), values,
-                        str(breed or "").strip() or None)
+                        str(breed or "").strip() or None, age)
 
 
 def delete_chicken(chicken_id):
@@ -505,14 +646,19 @@ def get_chicken(chicken_id):
     return dict(row) if row else None
 
 
-def get_all_chickens(breed=None):
-    """查詢所有雞隻資料（指定 breed 時只回傳該品系）。"""
+def get_all_chickens(breed=None, age=ANY_AGE):
+    """查詢所有雞隻資料（指定 breed 時只回傳該品系；age 非 ANY_AGE 時只回傳該週齡，None = 未指定週齡）。"""
     init_db()
+    conditions, params = [], []
+    if breed:
+        conditions.append("breed = ?")
+        params.append(breed)
+    if age is not ANY_AGE:
+        conditions.append("age_weeks IS ?")
+        params.append(_resolve_age(age))
+    where = f"WHERE {' AND '.join(conditions)} " if conditions else ""
     with get_connection() as conn:
-        if breed:
-            rows = conn.execute("SELECT * FROM chickens WHERE breed = ? ORDER BY chicken_id ASC", (breed,)).fetchall()
-        else:
-            rows = conn.execute("SELECT * FROM chickens ORDER BY chicken_id ASC").fetchall()
+        rows = conn.execute(f"SELECT * FROM chickens {where}ORDER BY chicken_id ASC", params).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -593,21 +739,24 @@ def mark_final_scanned(chicken_id):
     return timestamp
 
 
-def get_latest_grading_config(breed=None):
-    """Return the breed's latest saved grading thresholds (breed None = the current breed), or None."""
+def get_latest_grading_config(breed=None, age=CURRENT_AGE):
+    """Return the latest saved grading thresholds of a breed + age (breed None / age CURRENT_AGE = the current
+    ones; age None = age not set), or None."""
     init_db()
     breed = breed or get_current_breed()
+    age = _resolve_age(age)
     with get_connection() as conn:
         row = conn.execute(
             f"SELECT selected_features, {', '.join(THRESHOLD_COLUMNS)} FROM breed_thresholds "
-            "WHERE breed = ? ORDER BY id DESC LIMIT 1",
-            (breed,),
+            "WHERE breed = ? AND age_weeks IS ? ORDER BY id DESC LIMIT 1",
+            (breed, age),
         ).fetchone()
-        if not row:  # no history record yet: the thresholds stored on the breed's last graded chicken
+        if not row:  # no history record yet: the thresholds stored on the group's last graded chicken
             row = conn.execute(
                 f"""SELECT selected_features, {', '.join(THRESHOLD_COLUMNS)} FROM chickens
-                    WHERE graded_at IS NOT NULL AND breed = ? ORDER BY graded_at DESC, updated_at DESC LIMIT 1""",
-                (breed,),
+                    WHERE graded_at IS NOT NULL AND breed = ? AND age_weeks IS ?
+                    ORDER BY graded_at DESC, updated_at DESC LIMIT 1""",
+                (breed, age),
             ).fetchone()
     if not row:
         return None
@@ -632,9 +781,23 @@ def get_latest_grading_config(breed=None):
     return selected_features, pass_thresholds, standby_thresholds
 
 
+EXCEL_SUFFIXES = (".xlsx", ".xlsm")
+
+
+def read_table(file):
+    """CSV or Excel (by the file name; a file without a name is read as CSV). chicken_id stays text, so an ID
+    such as 001 keeps its leading zeros; fully empty rows (common at the end of an Excel sheet) are dropped."""
+    name = str(getattr(file, "name", "") or "").lower()
+    if name.endswith(EXCEL_SUFFIXES):
+        df = pd.read_excel(file, dtype={"chicken_id": str})
+    else:
+        df = pd.read_csv(file, dtype={"chicken_id": str})
+    return df.dropna(how="all")
+
+
 def import_csv(file):
-    """匯入 CSV，已存在 chicken_id 則更新，不存在則新增。"""
-    df = pd.read_csv(file)
+    """匯入 CSV 或 Excel，已存在 chicken_id 則更新，不存在則新增。"""
+    df = read_table(file)
     required = {"chicken_id", "weight_g", "comb_area_cm2"}
     missing = required - set(df.columns)
     if missing:
@@ -653,7 +816,10 @@ def import_csv(file):
     # chickens, unchanged for existing ones.
     breeds = [str(value).strip() if "breed" in df.columns and not pd.isna(value) else ""
               for value in (df["breed"] if "breed" in df.columns else [None] * len(df))]
+    # Optional age_weeks column: same rule (blank = current age for new chickens, unchanged for existing ones).
+    ages = [normalize_age(value) for value in (df["age_weeks"] if "age_weeks" in df.columns else [None] * len(df))]
     current_breed = get_current_breed()
+    current_age = get_current_age()
     inserted = 0
     updated = 0
     with get_connection() as conn:
@@ -661,18 +827,74 @@ def import_csv(file):
         existing = {row["chicken_id"] for row in conn.execute("SELECT chicken_id FROM chickens")}
         for breed in {b for b in breeds if b}:
             conn.execute("INSERT OR IGNORE INTO breeds (name, created_at) VALUES (?, ?)", (breed, now_text()))
-        for values, breed in zip(rows, breeds):
+        for values, breed, age in zip(rows, breeds, ages):
             if values[0] in existing:
-                _update_chicken(conn, has_legacy_width, values, breed or None)
+                _update_chicken(conn, has_legacy_width, values, breed or None, KEEP_AGE if age is None else age)
                 updated += 1
             else:
-                _insert_chicken(conn, has_legacy_width, values, breed or current_breed)
+                _insert_chicken(conn, has_legacy_width, values, breed or current_breed,
+                                current_age if age is None else age)
                 existing.add(values[0])
                 inserted += 1
     return inserted, updated
 
 
-def export_csv_bytes():
-    """匯出 CSV 位元組資料，供 Streamlit 下載。"""
-    return get_all_chickens_df().to_csv(index=False).encode("utf-8-sig")
+EXPORT_HIDDEN_COLUMNS = ("light_result",)  # the light colour repeats grade_result
+DATE_COLUMNS = ("created_at", "updated_at", "graded_at", "final_scanned_at")
+EXCEL_DATE_FORMAT = "yyyy-mm-dd hh:mm:ss"
+
+
+def export_frame(breed=None, age=ANY_AGE):
+    """The rows of one breed / age (breed None = 全部品系；age ANY_AGE = 全部週齡，None = 未指定週齡) as exported."""
+    df = get_all_chickens_df(get_all_chickens(breed, age))
+    return df.drop(columns=[c for c in EXPORT_HIDDEN_COLUMNS if c in df.columns])
+
+
+def export_csv_bytes(breed=None, age=ANY_AGE):
+    """CSV bytes of export_frame (kept for scripts / tests; the app exports Excel)."""
+    return export_frame(breed, age).to_csv(index=False).encode("utf-8-sig")
+
+
+def _text_width(text):
+    return sum(2 if ord(ch) > 0x2E80 else 1 for ch in text)  # CJK characters are about twice as wide
+
+
+def export_excel_bytes(breed=None, age=ANY_AGE):
+    """Excel (.xlsx) bytes for Streamlit's download: real date cells shown as yyyy-mm-dd hh:mm:ss, a frozen
+    header row and columns wide enough to read."""
+    import io
+
+    from openpyxl.utils import get_column_letter
+
+    df = export_frame(breed, age)
+    for column in DATE_COLUMNS:
+        if column in df.columns:
+            parsed = pd.to_datetime(df[column], format="%Y-%m-%d %H:%M:%S", errors="coerce")
+            df[column] = parsed.astype(object).where(parsed.notna(), df[column])  # unparsable text stays as is
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="chickens")
+        sheet = writer.sheets["chickens"]
+        sheet.freeze_panes = "A2"
+        for index, column in enumerate(df.columns, start=1):
+            letter = get_column_letter(index)
+            if column in DATE_COLUMNS:
+                for cell in sheet[letter][1:]:
+                    cell.number_format = EXCEL_DATE_FORMAT
+                width = 20
+            else:
+                values = [str(column)] + [str(v) for v in df[column].tolist() if v is not None and not pd.isna(v)]
+                width = min(max(_text_width(v) for v in values) + 2, 40)
+            sheet.column_dimensions[letter].width = width
+    return buffer.getvalue()
+
+
+def export_filename(breed=None, age=ANY_AGE, suffix=".xlsx"):
+    """chicken_data.xlsx, plus the exported breed / age (e.g. chicken_data_紅羽土雞_20w.xlsx)."""
+    parts = ["chicken_data"]
+    if breed:
+        parts.append("".join(c for c in str(breed) if c not in '\\/:*?"<>|').strip() or "breed")
+    if age is not ANY_AGE:
+        parts.append("no-age" if age is None else f"{age}w")
+    return "_".join(parts) + suffix
 

@@ -17,7 +17,7 @@ from dual_camera import (
     validate_calibration,
 )
 import aruco_calibration
-from database import breed_mismatch_message, get_current_breed
+from database import breed_mismatch_message, get_current_age, get_current_breed
 from inference_queue import enqueue_snapshot_job, list_jobs, STATUS_COMPLETED, STATUS_FAILED
 from inference_utils import DATA_DIR, OUTPUTS_DIR
 from i18n import t, t_records
@@ -833,7 +833,7 @@ def phenotype_page(helpers):
                 st.session_state.scale_active_chicken_id = None
                 job_id = enqueue_snapshot_job(query_id, weight, paths, scales, confidence,
                     bool(st.session_state.get("arduino_light_enabled", True)), helpers["default_arduino_port"](),
-                    breed=get_current_breed())
+                    breed=get_current_breed(), age_weeks=get_current_age())
                 st.session_state.dual_last_job = job_id
                 st.session_state.phenotype_entry_confirmed_manual_id = ""
                 st.session_state.phenotype_entry_input_version = int(st.session_state.get("phenotype_entry_input_version", 0)) + 1
