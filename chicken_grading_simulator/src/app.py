@@ -29,8 +29,16 @@ from database import (
     breed_stats,
     delete_breed,
     breed_threshold_history,
-    delete_chicken,
+    backup_database,
+    change_log,
+    chicken_breed,
+    delete_record,
     get_current_breed,
+    get_record,
+    list_backups,
+    start_backup_scheduler,
+    threshold_groups,
+    update_record,
     list_breeds,
     save_breed_thresholds,
     set_current_breed,
@@ -43,7 +51,6 @@ from database import (
     init_db,
     get_latest_grading_config,
     mark_final_scanned,
-    update_chicken,
     update_grading_results,
 )
 from arduino_control import commands_for_grade, light_for, list_serial_ports, reconnect_arduino, send_arduino_commands
@@ -100,6 +107,7 @@ st.set_page_config(
 )
 
 init_db()
+start_backup_scheduler()  # today's backup now, then checked every hour (once per process)
 
 try:  # load + warm up both models in the background now, not on the first chicken (once per process)
     from dual_camera import preload_models
@@ -1907,10 +1915,13 @@ def data_management_page() -> None:
 
     with st.expander(t("修改或刪除雞隻"), expanded=False):
         if chickens:
-            chicken_ids = [row["chicken_id"] for row in chickens]
-            selected_id = st.selectbox(t("選擇 chicken ID"), chicken_ids, key="manage_chicken_id")
-            selected = get_chicken(selected_id)
+            # One entry per record: the same chicken can have a record at several ages.
+            record_labels = {row["id"]: f'{row["chicken_id"]} · {age_label(row["age_weeks"])}' for row in chickens}
+            record_id = st.selectbox(t("選擇 chicken ID"), list(record_labels), key="manage_record_id",
+                                     format_func=record_labels.__getitem__)
+            selected = get_record(record_id)
             if selected:
+                selected_id = selected["chicken_id"]
                 with st.form("edit_chicken_form"):
                     breed_col, age_col, col1, col2, col3, col4 = st.columns(6)
                     own_breed = selected.get("breed") or current_breed
@@ -1936,16 +1947,132 @@ def data_management_page() -> None:
                     save = save_col.form_submit_button(t("儲存修改"), width="stretch")
                     remove = delete_col.form_submit_button(t("刪除此雞隻"), width="stretch")
                     if save:
-                        update_chicken(selected_id, edit_weight, edit_comb, edit_shank, edit_shank_length,
-                                       breed=edit_breed, age=age_from_option(edit_age))
-                        st.success(t("已更新雞隻：{chicken_id}", chicken_id=selected_id))
-                        st.rerun()
+                        try:
+                            update_record(record_id, edit_weight, edit_comb, edit_shank, edit_shank_length,
+                                          breed=edit_breed, age=age_from_option(edit_age))
+                        except ValueError as exc:
+                            st.error(str(exc))
+                        else:
+                            st.session_state.data_page_flash = t("已更新雞隻：{chicken_id}", chicken_id=selected_id)
+                            st.rerun()
                     if remove:
-                        delete_chicken(selected_id)
-                        st.warning(t("已刪除雞隻：{chicken_id}", chicken_id=selected_id))
+                        delete_record(record_id)
+                        st.session_state.data_page_flash = t("已刪除雞隻：{chicken_id}", chicken_id=selected_id)
                         st.rerun()
+                st.caption(t("修改品系會套用到此雞隻所有週齡的紀錄"))
         else:
             st.info(t("目前沒有可修改的雞隻資料。"))
+
+    with st.expander(t("變更紀錄"), expanded=False):
+        change_log_table()
+    with st.expander(t("資料庫備份"), expanded=False):
+        backup_section()
+
+
+LOG_FIELD_LABELS = {**DATA_TABLE_COLUMNS, "grade_result": "分級結果", "graded_count": "分級筆數",
+                    "deleted": "刪除筆數", "inserted": "新增筆數", "updated": "更新筆數"}
+
+
+def _log_value(key: str, value) -> str:
+    if key == "age_weeks":
+        return age_label(value)
+    if value is None:
+        return "-"
+    if key == "grade_result":
+        return t(value)
+    if isinstance(value, float):
+        return f"{value:g}"
+    return str(value)
+
+
+def change_log_table() -> None:
+    """Recent changes (newest first): when, what, which chicken / breed / age, and the changed values."""
+    entries = change_log(200)
+    if not entries:
+        st.info(t("尚無變更紀錄"))
+        return
+    rows = []
+    for entry in entries:
+        details = dict(entry["details"])
+        parts = []
+        if "age_weeks" in details:
+            parts.append(f'{t("週齡")}：{age_label(details.pop("age_weeks"))}')
+        for key, (old, new) in details.pop("changes", {}).items():
+            parts.append(f"{t(LOG_FIELD_LABELS.get(key, key))}：{_log_value(key, old)} → {_log_value(key, new)}")
+        for key, value in details.items():
+            parts.append(f"{t(LOG_FIELD_LABELS.get(key, key))}：{_log_value(key, value)}")
+        target = entry["target"]
+        if entry["action"] in ("新增週齡", "刪除週齡") and target:
+            target = age_label(int(target))
+        rows.append({t("時間"): entry["at"], t("動作"): t(entry["action"]), t("對象"): target or "-",
+                     t("內容"): "、".join(parts) or "-"})
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", height=320)
+
+
+def backup_section() -> None:
+    st.caption(t("每天自動備份一次（保留 30 天）；刪除品系、週齡或匯入資料前也會自動備份。"))
+    if st.button(t("立即備份"), key="backup_now"):
+        path = backup_database("manual")
+        if path:
+            st.success(t("已備份：{name}", name=path.name))
+    backups = list_backups()
+    if not backups:
+        st.info(t("尚無備份"))
+        return
+    labels = {b["name"]: f'{b["modified"]} · {b["name"]} · {b["size"] / 1024:.0f} KB' for b in backups}
+    choice_col, download_col = st.columns([3, 1], vertical_alignment="bottom")
+    choice = choice_col.selectbox(t("備份檔"), list(labels), format_func=labels.__getitem__, key="backup_choice")
+    path = next(b["path"] for b in backups if b["name"] == choice)
+    download_col.download_button(t("下載備份檔"), functools.partial(path.read_bytes), file_name=path.name,
+                                 mime="application/octet-stream", width="stretch", key="backup_download")
+    st.caption(t("還原：先停止系統，再把備份檔複製成 data/chicken_phenotype.db，然後重新啟動。"))
+
+
+NO_COPY = "__no_copy__"
+
+
+def _copy_thresholds(key: str) -> None:
+    """Fill the threshold form from another group's latest thresholds (saved only with 確認設定門檻)."""
+    source = st.session_state.get(key)
+    if not source or source == NO_COPY:
+        return
+    breed, age = source
+    config = get_latest_grading_config(breed, age)
+    if not config:
+        return
+    _, saved_pass, saved_standby = config
+    in_use = set(active_features(*config))
+    for feature in FEATURE_COLUMNS:
+        st.session_state[f"{feature}_pass_threshold"] = float(saved_pass.get(feature) or 0.0)
+        st.session_state[f"{feature}_standby_threshold"] = float(saved_standby.get(feature) or 0.0)
+        st.session_state[f"use_feature_{feature}"] = feature in in_use
+    st.session_state.threshold_copy_flash = t("已帶入「{group}」的門檻；確認無誤後按「確認設定門檻」才會儲存。",
+                                              group=f"{breed} · {age_label(age)}")
+
+
+def threshold_copy_row() -> None:
+    """Copy another group's thresholds into the form. Nothing is copied by default; the same breed's other ages
+    come first (nearest age first), other breeds after them, marked as such."""
+    breed, age = get_current_breed(), get_current_age()
+    groups = [group for group in threshold_groups() if group != (breed, age)]
+    if not groups:
+        return
+    same = sorted((g for g in groups if g[0] == breed),
+                  key=lambda g: (g[1] is None, abs((g[1] or 0) - (age or 0))))
+    options = [NO_COPY] + same + [g for g in groups if g[0] != breed]
+    labels = {NO_COPY: t("不複製")}
+    for group in options[1:]:
+        label = f"{group[0]} · {age_label(group[1])}"
+        labels[group] = label if group[0] == breed else f"{label}（{t('其他品系')}）"
+    key = f"copy_threshold_source_{breed}_{age}"  # a fresh choice (不複製) for every breed + age
+    with st.container(key="threshold_copy_row"):
+        source_col, button_col = st.columns([3, 1], vertical_alignment="bottom")
+        choice = source_col.selectbox(t("從其他群組複製門檻"), options, format_func=labels.__getitem__, key=key)
+        button_col.button(t("帶入門檻"), on_click=_copy_thresholds, args=(key,), width="stretch",
+                          disabled=choice == NO_COPY, key="copy_threshold_button")
+    flash = st.session_state.pop("threshold_copy_flash", None)
+    if flash:
+        st.info(flash)
 
 
 def grading_page() -> None:
@@ -1956,6 +2083,7 @@ def grading_page() -> None:
     # Reserved at the top, filled at the end of the page run: a click on 確認設定門檻 saves first, so the
     # cards already show the new thresholds (they used to lag one click behind).
     thresholds_slot = st.container()
+    threshold_copy_row()
     use_feature = feature_selector()
 
     pass_thresholds = {}
@@ -2020,7 +2148,7 @@ def grading_page() -> None:
                 )
             update_grading_results(
                 [(row["chicken ID"], row["grade_result"], row["light_result"]) for row in rows],
-                selected_features, pass_thresholds, standby_thresholds,
+                selected_features, pass_thresholds, standby_thresholds, age=age,
             )
             save_breed_thresholds(breed, selected_features, pass_thresholds, standby_thresholds, graded_count=len(rows),
                                   age=age)
@@ -2078,9 +2206,13 @@ def render_light(grade_result: str | None) -> None:
 
 
 def execute_final_light_decision(query_id: str) -> bool:
-    chicken = get_chicken(query_id)
+    chicken = get_chicken(query_id)  # the record at the current age
     if not chicken:
-        st.warning(t("找不到此 chicken ID。"))
+        if chicken_breed(query_id):
+            st.warning(t("chicken ID {chicken_id} 在目前週齡「{age}」沒有量測資料",
+                         chicken_id=query_id, age=age_label(get_current_age())))
+        else:
+            st.warning(t("找不到此 chicken ID。"))
         return False
     mismatch = breed_mismatch_message(query_id)
     if mismatch:  # only chickens of the current breed are judged here
@@ -2167,6 +2299,7 @@ NAV_ICONS = {
     "模型品質監控": '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
     "案例審核": '<path d="M9 4h6v3H9zM7 5H5v16h14V5h-2M8.5 14l2.5 2.5 4.5-5"/>',
     "資料與模型維護": '<path d="M21 8 12 3 3 8l9 5zM3 8v8l9 5 9-5V8M12 13v8"/>',
+    "統計圖表": '<path d="M4 20V10M10 20V4M16 20v-7M3 20h18"/>',
 }
 
 
@@ -2195,10 +2328,18 @@ DELETE_BREED_OPTION = "－ 刪除品系"
 BREED_ACTIONS = (ADD_BREED_OPTION, DELETE_BREED_OPTION)
 
 
+def _view_follows_current() -> None:
+    """雞隻資料管理's 檢視品系 / 檢視週齡 follow the sidebar's current breed / age whenever those change."""
+    st.session_state.data_view_breed = get_current_breed()
+    current_age = get_current_age()
+    st.session_state.data_view_age = NO_AGE if current_age is None else current_age
+
+
 def _on_breed_change() -> None:
     choice = st.session_state.get("current_breed_select")
     if choice and choice not in BREED_ACTIONS:
         set_current_breed(choice)
+        _view_follows_current()
 
 
 def _on_breed_delete() -> None:
@@ -2209,6 +2350,7 @@ def _on_breed_delete() -> None:
         st.session_state.breed_add_error = str(exc)
         return
     st.session_state.current_breed_select = get_current_breed()
+    _view_follows_current()
     st.session_state.pop(f"delete_breed_confirm_{name}", None)
     st.session_state.breed_flash = t("已刪除品系：{breed}（含 {count} 筆雞隻資料）", breed=name, count=deleted)
 
@@ -2221,6 +2363,7 @@ def _on_breed_add() -> None:
         return
     set_current_breed(name)
     st.session_state.current_breed_select = name
+    _view_follows_current()
     st.session_state.new_breed_name = ""
     st.session_state.pop("breed_add_error", None)
 
@@ -2234,6 +2377,7 @@ def _on_age_change() -> None:
     choice = st.session_state.get("current_age_select")
     if choice is not None and choice not in AGE_ACTIONS:
         set_current_age(age_from_option(choice))
+        _view_follows_current()
 
 
 def _on_age_add() -> None:
@@ -2244,6 +2388,7 @@ def _on_age_add() -> None:
         return
     set_current_age(weeks)
     st.session_state.current_age_select = weeks
+    _view_follows_current()
     st.session_state.pop("breed_add_error", None)
 
 
@@ -2256,6 +2401,7 @@ def _on_age_delete() -> None:
         return
     current = get_current_age()
     st.session_state.current_age_select = NO_AGE if current is None else current
+    _view_follows_current()
     st.session_state.pop(f"delete_age_confirm_{weeks}", None)
     st.session_state.breed_flash = t("已刪除週齡：{age}（含 {count} 筆雞隻資料）", age=age_label(weeks), count=deleted)
 
@@ -2336,9 +2482,11 @@ def main() -> None:
         ui_style.controls()
 
     from product_review_ui import model_maintenance_page, quality_dashboard_page, review_cases_page
+    from stats_ui import stats_page
 
     pages = {
         "雞隻資料管理": data_management_page,
+        "統計圖表": lambda: stats_page(page_heading),
         "分級門檻設定": grading_page,
         "相機調整": camera_adjustment_page,
         "比例尺校正": scale_calibration_section,

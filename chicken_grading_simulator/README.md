@@ -82,6 +82,35 @@ CHICKEN_REALTIME_INFERENCE_FPS=15 streamlit run src/app.py \
   --server.headless=true
 ```
 
+### Start automatically on boot (Jetson Orin)
+
+Install the system as a systemd service once; it then starts when the Orin boots and restarts by
+itself after a crash (no terminal needed):
+
+```bash
+cd /home/ubuntu/Documents/chicken_grading_system/chicken_grading_simulator
+sudo bash scripts/install_orin_service.sh        # port 8501 (or: ... install_orin_service.sh 8502)
+```
+
+Stop any copy started by hand first (it would hold port 8501). Day to day:
+
+```bash
+systemctl status chicken-grading                # running?
+journalctl -u chicken-grading -f                # live log
+git pull && pip install -r requirements-jetson.txt && sudo systemctl restart chicken-grading   # update
+sudo systemctl disable --now chicken-grading    # turn autostart off
+```
+
+The service listens on all network interfaces (`--server.address=0.0.0.0`) and the app has no
+login: allow port 8501 only on Tailscale or a private network in the firewall.
+
+### Database backups
+
+The app copies `data/chicken_phenotype.db` to `data/backups/` once a day (the last 30 days are kept),
+and also before a breed or age is deleted and before an import. 雞隻資料管理 → 資料庫備份 lists the
+backups, makes one on demand and downloads them. To restore: stop the system, copy the backup over
+`data/chicken_phenotype.db`, start it again.
+
 For x86_64 Ubuntu, install `requirements.txt`. Do not use `requirements.txt`
 on Jetson because it would replace JetPack-compatible NVIDIA packages with
 generic wheels.

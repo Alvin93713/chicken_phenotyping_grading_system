@@ -38,8 +38,8 @@ class UIStyleTests(unittest.TestCase):
         gc.collect()
         self.folder.cleanup()
 
-    def test_default_is_original_look(self):
-        self.assertEqual(ui_style.load_prefs(), {"style": "原版", "theme": "深色", "lang": "中文"})
+    def test_default_is_motion_dark(self):
+        self.assertEqual(ui_style.load_prefs(), {"style": "動態", "theme": "深色", "lang": "中文"})
         # 深色 is exactly .streamlit/config.toml, so the original look never changes.
         config_text = (ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8")
         for name, value in ui_style.STREAMLIT_THEMES["深色"].items():
@@ -59,7 +59,7 @@ class UIStyleTests(unittest.TestCase):
         self.assertIn(">cm²<", band)
         self.assertEqual(band.count('class="mo-card mo-cd'), 2)
 
-    def test_switching_style_and_theme_and_restoring(self):
+    def test_switching_style_and_theme_and_back(self):
         with patch.object(database, "DB_PATH", Path(self.folder.name) / "grading.db"):
             app = AppTest.from_file(str(ROOT / "src" / "app.py"), default_timeout=30).run()
             self.assertEqual(len(app.exception), 0, str(app.exception))
@@ -74,13 +74,16 @@ class UIStyleTests(unittest.TestCase):
             self.assertEqual(st_config.get_option("theme.backgroundColor"), "#f6f1e7")
             self.assertTrue(any("mo-card" in m.value for m in app.markdown))
 
-            for page in ("掃描 QR code 與表型輸入", "再次掃描與亮燈判定", "案例審核", "資料與模型維護"):
+            for page in ("統計圖表", "掃描 QR code 與表型輸入", "再次掃描與亮燈判定", "案例審核", "資料與模型維護"):
                 app.segmented_control(key="main_page_navigation_segmented").set_value(page).run()
                 self.assertEqual(len(app.exception), 0, str(app.exception))
 
-            app.button(key="ui_restore_classic").click().run()
+            self.assertFalse(app.button(key="ui_restore_classic") if any(
+                b.key == "ui_restore_classic" for b in app.button) else False)  # no restore button any more
+            app.segmented_control(key="ui_style_choice").set_value("原版").run()
+            app.segmented_control(key="ui_theme_choice").set_value("深色").run()
             self.assertEqual(len(app.exception), 0, str(app.exception))
-            self.assertEqual(ui_style.load_prefs(), ui_style.DEFAULT_PREFS)
+            self.assertEqual(ui_style.load_prefs(), {"style": "原版", "theme": "深色", "lang": "中文"})
             self.assertEqual(st_config.get_option("theme.base"), "dark")
             self.assertEqual(st_config.get_option("theme.backgroundColor"), "#0b1018")
             self.assertFalse(any("mo-card" in m.value for m in app.markdown))

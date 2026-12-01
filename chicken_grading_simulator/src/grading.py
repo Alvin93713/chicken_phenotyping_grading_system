@@ -96,7 +96,8 @@ def grade_and_store_with_latest_config(chicken):
         return None, None
     selected_features, pass_thresholds, standby_thresholds = config
     grade, light = grade_chicken(chicken, selected_features, pass_thresholds, standby_thresholds)
-    update_grading_result(chicken["chicken_id"], selected_features, pass_thresholds, standby_thresholds, grade, light)
+    update_grading_result(chicken["chicken_id"], selected_features, pass_thresholds, standby_thresholds, grade, light,
+                          age=age)
     return grade, light
 
 

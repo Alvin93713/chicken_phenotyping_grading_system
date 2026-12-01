@@ -11,3 +11,6 @@ data/model_versions.json
 data/camera_settings.json
 models/
 data/calibration_history.jsonl
+
+# Automatic database backups (data/backups, per machine)
+data/backups/

@@ -26,7 +26,7 @@ THEME_DARK = "深色"
 THEME_CREAM = "米白"
 STYLES = (STYLE_CLASSIC, STYLE_MOTION)
 THEMES = (THEME_DARK, THEME_CREAM)
-DEFAULT_PREFS = {"style": STYLE_CLASSIC, "theme": THEME_DARK, "lang": LANG_ZH}
+DEFAULT_PREFS = {"style": STYLE_MOTION, "theme": THEME_DARK, "lang": LANG_ZH}  # 動態 by default
 # What the 外觀 menu shows for each stored value (stored values stay the same, so saved preferences keep working).
 OPTION_LABELS = {STYLE_CLASSIC: "靜態", STYLE_MOTION: "動態", THEME_DARK: "深色", THEME_CREAM: "淺色"}
 
@@ -150,14 +150,8 @@ def _on_change() -> None:
     save_prefs({"style": style, "theme": theme, "lang": previous["lang"]})
 
 
-def _restore_classic() -> None:
-    st.session_state.ui_style_choice = STYLE_CLASSIC
-    st.session_state.ui_theme_choice = THEME_DARK
-    save_prefs({**DEFAULT_PREFS, "lang": current()["lang"]})
-
-
 def controls() -> None:
-    """Small 外觀 popover: style and theme switches, plus a one-click restore."""
+    """Small 外觀 popover: style and theme switches."""
     prefs = current()
     # Streamlit's transparent top header (≈60px) sits over the masthead and swallows clicks
     # on this button; let clicks pass through it except on its own toolbar buttons.
@@ -175,9 +169,6 @@ def controls() -> None:
     with st.popover(t("外觀"), width="content"):
         st.segmented_control(t("介面樣式"), STYLES, key="ui_style_choice", on_change=_on_change, format_func=_option_label)
         st.segmented_control(t("色彩主題"), THEMES, key="ui_theme_choice", on_change=_on_change, format_func=_option_label)
-        is_original = prefs["style"] == STYLE_CLASSIC and prefs["theme"] == THEME_DARK
-        st.button(t("恢復預設外觀"), key="ui_restore_classic", width="stretch",
-                  disabled=is_original, on_click=_restore_classic)
 
 
 def _on_language_change() -> None:
@@ -548,6 +539,7 @@ MOTION_CSS = """
 .mo-label { display: flex; align-items: center; gap: 8px; font-size: .9rem; font-weight: 650; color: var(--mo-label); }
 .mo-dot { width: 10px; height: 10px; border-radius: 5px; background: var(--mo-tone); flex: none; }
 .mo-weight { --mo-tone: var(--mo-weight); } .mo-comb { --mo-tone: var(--mo-comb); } .mo-shank { --mo-tone: var(--mo-shank); }
+.mo-rate { --mo-tone: var(--mo-pass-fg); }
 .mo-value { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .mo-unit { font-size: 2.1rem; line-height: 1; color: var(--mo-muted); }
 .mo-odo { display: inline-flex; align-items: flex-end; font-family: 'Space Grotesk', Inter, system-ui, sans-serif;

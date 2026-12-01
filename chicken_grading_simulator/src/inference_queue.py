@@ -12,7 +12,8 @@ from typing import Dict, List, Optional
 from uuid import uuid4
 
 from arduino_control import commands_for_grade, light_for, list_serial_ports
-from database import CURRENT_AGE, add_chicken, get_chicken, get_current_age, get_current_breed, update_chicken
+from database import (CURRENT_AGE, add_chicken, chicken_breed, get_chicken, get_current_age, get_current_breed,
+                      update_chicken)
 from grading import grade_and_store_with_latest_config
 from dual_camera import infer_pair
 from inference_utils import OUTPUTS_DIR
@@ -146,10 +147,10 @@ def _process_snapshot(job):
         lambda done, total, message: _update_job(job.job_id, progress_completed=done,
                                                 progress_total=total, message=message),
     )
-    existing = get_chicken(job.chicken_id)
+    age = job.age_weeks  # the record of this age: updated when it exists, else added (growth history)
+    existing = get_chicken(job.chicken_id, age)
     write = update_chicken if existing else add_chicken
-    breed = (existing or {}).get("breed") or job.breed  # an existing chicken keeps its breed and age
-    age = existing.get("age_weeks") if existing else job.age_weeks
+    breed = chicken_breed(job.chicken_id) or job.breed  # an existing chicken keeps its breed
     write(job.chicken_id, job.weight_g, measurements["comb_area_cm2"],
           measurements["shank_width_cm"], measurements["shank_length_cm"], breed=breed, age=age)
     row = {"chicken_id": job.chicken_id, "breed": breed, "age_weeks": age, "weight_g": job.weight_g, **measurements}

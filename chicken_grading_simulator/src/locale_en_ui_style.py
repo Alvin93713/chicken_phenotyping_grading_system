@@ -7,7 +7,6 @@ EN = {
     "「原版＋深色」就是原本的介面；功能在任何組合下都完全相同。":
         "\"Classic + Dark\" is the original interface; every feature works the same in any combination.",
     "恢復原版介面": "Restore original interface",
-    "恢復預設外觀": "Restore default look",
     "靜態": "Static",
     "淺色": "Light",
     "最近完成": "Latest result",

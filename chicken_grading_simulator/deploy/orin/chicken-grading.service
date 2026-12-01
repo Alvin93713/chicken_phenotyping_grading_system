@@ -1,0 +1,24 @@
+# Template for /etc/systemd/system/chicken-grading.service — install it with:
+#   sudo bash scripts/install_orin_service.sh
+# The installer fills in @USER@, @APP_DIR@ and @PORT@.
+[Unit]
+Description=Chicken grading system (Streamlit)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@APP_DIR@
+Environment=PYTHONUNBUFFERED=1
+Environment=CHICKEN_REALTIME_INFERENCE_FPS=15
+# Arduino / RS485 scale (serial ports) and cameras
+SupplementaryGroups=dialout video
+ExecStart=@APP_DIR@/.venv/bin/python -m streamlit run src/app.py --server.address=0.0.0.0 --server.port=@PORT@ --browser.gatherUsageStats=false --server.headless=true
+# Start again 5 s after a crash (or any other exit)
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
