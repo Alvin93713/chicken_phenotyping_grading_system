@@ -89,23 +89,20 @@ class UIStyleTests(unittest.TestCase):
             self.assertFalse(any("mo-card" in m.value for m in app.markdown))
             del app
 
-    def test_language_switch(self):
+    def test_chinese_only_ignores_legacy_english_preference(self):
+        self.prefs.write_text('{"style": "原版", "theme": "深色", "lang": "English"}', encoding="utf-8")
+        self.assertEqual(ui_style.load_prefs(), {"style": "原版", "theme": "深色", "lang": "中文"})
         with patch.object(database, "DB_PATH", Path(self.folder.name) / "grading.db"):
             app = AppTest.from_file(str(ROOT / "src" / "app.py"), default_timeout=30).run()
+            self.assertEqual(len(app.exception), 0, str(app.exception))
+            self.assertFalse(any(control.key == "ui_lang_choice" for control in app.segmented_control))
+            self.assertEqual(app.session_state["_ui_lang"], "中文")
             nav = app.segmented_control(key="main_page_navigation_segmented")
             self.assertIn("硬體連接設定", nav.options)
-
-            app.segmented_control(key="ui_lang_choice").set_value("English").run()
-            self.assertEqual(len(app.exception), 0, str(app.exception))
-            self.assertEqual(ui_style.load_prefs()["lang"], "English")
-            nav = app.segmented_control(key="main_page_navigation_segmented")
-            self.assertNotIn("硬體連接設定", nav.options)  # displayed in English
-            nav.set_value("案例審核").run()  # values stay Chinese
+            nav.set_value("案例審核").run()
             self.assertEqual(len(app.exception), 0, str(app.exception))
             self.assertEqual(app.session_state["main_page_navigation"], "案例審核")
-
-            app.segmented_control(key="ui_lang_choice").set_value("中文").run()
-            self.assertIn("硬體連接設定", app.segmented_control(key="main_page_navigation_segmented").options)
+            self.assertFalse(any(control.key == "ui_lang_choice" for control in app.segmented_control))
             del app
 
     def test_t_falls_back_and_formats(self):

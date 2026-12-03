@@ -18,7 +18,7 @@ from pathlib import Path
 import streamlit as st
 from streamlit import config as _st_config
 
-from i18n import LANG_EN, LANG_ZH, LANGUAGES, t
+from i18n import LANG_ZH, t
 
 STYLE_CLASSIC = "原版"
 STYLE_MOTION = "動態"
@@ -89,8 +89,7 @@ def load_prefs() -> dict:
         prefs["style"] = saved["style"]
     if saved.get("theme") in THEMES:
         prefs["theme"] = saved["theme"]
-    if saved.get("lang") in LANGUAGES:
-        prefs["lang"] = saved["lang"]
+    # Ignore the legacy language choice; the station always renders in Chinese.
     return prefs
 
 
@@ -169,27 +168,6 @@ def controls() -> None:
     with st.popover(t("外觀"), width="content"):
         st.segmented_control(t("介面樣式"), STYLES, key="ui_style_choice", on_change=_on_change, format_func=_option_label)
         st.segmented_control(t("色彩主題"), THEMES, key="ui_theme_choice", on_change=_on_change, format_func=_option_label)
-
-
-def _on_language_change() -> None:
-    previous = current()
-    lang = st.session_state.get("ui_lang_choice") or previous["lang"]
-    st.session_state.ui_lang_choice = lang
-    st.session_state["_ui_lang"] = lang
-    save_prefs({**previous, "lang": lang})
-
-
-def language_switch() -> None:
-    """中文 / English switch shown next to the 外觀 button."""
-    st.session_state.ui_lang_choice = current()["lang"]  # every run, like controls(): never shown empty
-    st.segmented_control(
-        "Language",
-        LANGUAGES,
-        key="ui_lang_choice",
-        on_change=_on_language_change,
-        format_func=lambda value: "EN" if value == LANG_EN else value,
-        label_visibility="collapsed",
-    )
 
 
 # ---------------------------------------------------------------- motion HTML

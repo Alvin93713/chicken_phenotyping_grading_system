@@ -2475,10 +2475,9 @@ def breed_selector() -> None:
 def main() -> None:
     if not i18n.is_english():  # Streamlit's own file-uploader text is English: show it in Chinese
         st.markdown(ZH_UPLOADER_CSS, unsafe_allow_html=True)
-    # 中文/EN and 外觀 side by side in one right-aligned row: same height, small gap.
+    # Keep the appearance menu in its right-aligned toolbar.
     with st.container(key="top_controls", horizontal=True, horizontal_alignment="right",
                       vertical_alignment="center", gap="small"):
-        ui_style.language_switch()
         ui_style.controls()
 
     from product_review_ui import model_maintenance_page, quality_dashboard_page, review_cases_page
